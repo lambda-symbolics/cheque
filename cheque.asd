@@ -18,6 +18,7 @@
                               (:file "parinfer")
                               (:file "parinfer-build")
                               (:file "warnings")
+                              (:file "mallet-package")
                               (:file "mallet")
                               (:file "runner")
                               (:file "main"))))
@@ -29,7 +30,8 @@
   :serial      t
   :components  ((:module     "tests"
                  :serial     t
-                 :components ((:file "tests"))))
+                 :components ((:file "tests")
+                              (:file "mallet-package-tests"))))
   :perform     (asdf:test-op (operation component)
                  (declare (ignore operation component))
                  (uiop:symbol-call '#:fiveam '#:run! (uiop:find-symbol* '#:cheque '#:cheque))))

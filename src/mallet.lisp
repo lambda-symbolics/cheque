@@ -36,7 +36,7 @@
   "Return the Mallet configuration for the file at repository-relative PATH."
   (let ((project (project-current)))
     (mallet/config:make-config
-     :rules (mapcar #'mallet/rules:make-rule
+     :rules (mapcar #'source-mallet--make-rule
                     (append (project-mallet-rules project)
                             (and (source-mallet--project-path-p path)
                                  (project-mallet-project-rules project)))))))
