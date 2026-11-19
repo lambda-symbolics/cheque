@@ -3,7 +3,7 @@
   (:import-from #:serapeum
                 #:->
                 #:partial)
-  (:documentation "Source rules, safe layout repairs, Mallet presets, and clean-compile warning checks.")
+  (:documentation "The Lambda Symbolics CI linting and formatting library that enforces layout rules, warning checks, correct formatting and a number of reasonable Mallet lints.")
   (:export
    ;; Projects
    #:project

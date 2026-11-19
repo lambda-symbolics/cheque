@@ -1,7 +1,7 @@
 ;;;; -- Cheque --
 
 (asdf:defsystem #:cheque
-  :description "Source rules, safe layout repairs, Mallet presets, and clean-compile warning checks."
+  :description "The Lambda Symbolics CI checker: layout, formatting, style rules, denial warnings, reasonable Mallet lints."
   :author      "Lambda Symbolics OÜ"
   :license     "COLL-Attribution"
   :version     (:read-file-line "VERSION")

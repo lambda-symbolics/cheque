@@ -38,7 +38,7 @@
 
 (-> source-mallet-tests--package-findings (string) list)
 (defun source-mallet-tests--package-findings (text)
-  "Run the configured integration and return its package-designator findings."
+  "Run the configured integration and return package-designator findings."
   (remove-if-not
    (lambda (finding)
      (equal "mallet/defpackage-interned-symbol" (source-finding-rule finding)))
