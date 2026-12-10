@@ -211,16 +211,12 @@ file is reported to STREAM. SOURCE-CHECK-REPORT prints the findings."
 
 (-> source-check--signature (source-file) list)
 (defun source-check--signature (file)
-  "Return what a layout repair must preserve: FILE's text without whitespace, and its strings."
-  (let ((strings nil))
-    (when (source-file-lisp-p file)
-      (dolist (node (source-file-nodes file))
-        (source-node-walk node
-                          (lambda (node)
-                            (when (source-node-string-p node)
-                              (push (source-node-text node) strings))))))
-    (list (remove-if #'source-text--blank-character-p (source-file-text file))
-          (nreverse strings))))
+  "Return the non-whitespace text of FILE and the contents of its Lisp string literals."
+  (let ((text (source-file-text file)))
+    (list (remove-if #'source-text-blank-character-p text)
+          (when (source-file-lisp-p file)
+            (loop for (start end) in (source-snapshot-string-ranges (source-file--snapshot file))
+                  collect (subseq text start end))))))
 
 (-> source-check--write (pathname string) null)
 (defun source-check--write (pathname text)

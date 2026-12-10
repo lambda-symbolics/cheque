@@ -12,9 +12,6 @@
   '("cond" "case" "ecase" "ccase" "typecase" "etypecase" "ctypecase")
   "Operators whose clauses put their body on the line after the test.")
 
-(defparameter *source-binding-operators* '("let" "let*")
-  "Operators whose binding values are aligned.")
-
 (defclass source-trailing-whitespace-rule (source-rule)
   ()
   (:default-initargs
@@ -99,7 +96,7 @@
                                                                              text)))))
 
 (defmethod source-rule-fix ((rule source-trailing-whitespace-rule) (file source-file))
-  "Remove whitespace at the ends of lines, except inside string literals."
+  "Remove whitespace at the ends of lines outside multiline tokens and block comments."
   (let ((protected (source-file-protected-lines file)))
     (format nil "~{~A~^~%~}"
             (loop for text across (source-file-lines file)
@@ -116,7 +113,7 @@
 (defmethod source-rule-findings ((rule source-final-newline-rule) (file source-file))
   "Report a missing final newline or blank lines at the end."
   (let* ((text        (source-file-text file))
-         (content-end (or (position-if-not #'source-text--blank-character-p text :from-end t)
+         (content-end (or (position-if-not #'source-text-blank-character-p text :from-end t)
                           -1)))
     (cond
       ((zerop (length text))
@@ -136,7 +133,7 @@
   "End the text with exactly one newline."
   (declare (ignore rule))
   (let* ((text        (source-file-text file))
-         (content-end (position-if-not #'source-text--blank-character-p text :from-end t)))
+         (content-end (position-if-not #'source-text-blank-character-p text :from-end t)))
     (if content-end
         (concatenate 'string (subseq text 0 (1+ content-end)) (string #\Newline))
         text)))
@@ -156,7 +153,7 @@
   "Expand tabs outside string literals to spaces at eight-column stops."
   (declare (ignore rule))
   (let ((protected (source-file-protected-lines file))
-        (strings   (source-file-string-ranges file))
+        (strings   (source-snapshot-string-ranges (source-file--snapshot file)))
         (offset    0))
     (format nil "~{~A~^~%~}"
             (loop for text across (source-file-lines file)
@@ -254,7 +251,7 @@ the same line never drifts right with the body before it."
                                                                (source-node-prefix-start clause)
                                                                (source-text--break 1 column))
                                                          (source-shift-edits
-                                                          file
+                                                          (source-file--snapshot file)
                                                           :first-line (1+ (source-node-line clause))
                                                           :last-line  (source-node-end-line clause)
                                                           :delta      (- column (source-node-column clause))
@@ -269,7 +266,7 @@ the same line never drifts right with the body before it."
                          :edits      (cons (list (source-node-end test) (source-node-prefix-start body)
                                                  (source-text--break 1 column))
                                            (source-shift-edits
-                                            file
+                                            (source-file--snapshot file)
                                             :first-line (1+ (source-node-end-line test))
                                             :last-line  (source-node-end-line clause)
                                             :delta      (- column (source-node-prefix-column body))
@@ -301,7 +298,7 @@ the same line never drifts right with the body before it."
 
 (defmethod source-rule-findings ((rule source-alignment-rule) (file source-file))
   "Report values that do not start in their group's column."
-  (loop for group in (source-alignment--groups file)
+  (loop for group in (source-alignment-groups (source-file--snapshot file))
         append (loop for (name value) in (getf group :pairs)
                      unless (= (source-node-prefix-column value) (getf group :column))
                        collect (source-finding-create
@@ -312,35 +309,9 @@ the same line never drifts right with the body before it."
                                 :column  (source-node-prefix-column value)))))
 
 (defmethod source-rule-fix ((rule source-alignment-rule) (file source-file))
-  "Move misaligned values to their group's column, moving their following lines along."
+  "Align non-overlapping groups of values in FILE."
   (declare (ignore rule))
-  (let ((protected (source-file-protected-lines file)))
-    (source-edit-groups-apply
-     (source-file-text file)
-     (loop for group in (source-alignment--groups file)
-           for column = (getf group :column)
-           for pairs = (remove-if (lambda (pair)
-                                    (= (source-node-prefix-column (second pair)) column))
-                                  (getf group :pairs))
-           when pairs
-             collect (list :first-line (source-node-line (first (first pairs)))
-                           :last-line  (reduce #'max pairs
-                                               :key (lambda (pair)
-                                                      (source-node-end-line (second pair))))
-                           :edits
-                           (loop for (name value) in pairs
-                                 for delta = (- column (source-node-prefix-column value))
-                                 append (cons (list (source-node-end name)
-                                                    (source-node-prefix-start value)
-                                                    (make-string (- column (source-node-column name)
-                                                                    (length (source-node-text name)))
-                                                                 :initial-element #\Space))
-                                              (source-shift-edits
-                                               file
-                                               :first-line (1+ (source-node-line value))
-                                               :last-line  (source-node-end-line value)
-                                               :delta      delta
-                                               :protected  protected))))))))
+  (source-align-once (source-file--snapshot file)))
 
 
 ;;;; -- Public Functions --
@@ -350,25 +321,6 @@ the same line never drifts right with the body before it."
   "Return true when FILE is Lisp source or documentation that text rules inspect."
   (and (member (pathname-type (source-file-path file)) (project-text-file-types (project-current)) :test #'equal)
        t))
-
-(-> source-file-protected-lines (source-file) hash-table)
-(defun source-file-protected-lines (file)
-  "Return the lines whose leading whitespace belongs to a string or comment, Lisp source only."
-  (if (source-file-lisp-p file)
-      (source-file-string-lines file)
-      (make-hash-table)))
-
-(-> source-file-string-ranges (source-file) list)
-(defun source-file-string-ranges (file)
-  "Return the (START END) offsets of FILE's string literals."
-  (let ((ranges nil))
-    (dolist (node (source-file-nodes file))
-      (source-node-walk node
-                        (lambda (node)
-                          (when (source-node-string-p node)
-                            (push (list (source-node-start node) (source-node-end node))
-                                  ranges)))))
-    (nreverse ranges)))
 
 
 ;;;; -- Private Functions --
@@ -388,11 +340,6 @@ the same line never drifts right with the body before it."
          (or (uiop:string-prefix-p "def" operator)
              (equal operator "->"))
          t)))
-
-(-> source-text--blank-character-p (character) boolean)
-(defun source-text--blank-character-p (character)
-  "Return true when CHARACTER is whitespace."
-  (and (find character '(#\Space #\Tab #\Newline #\Return #\Page)) t))
 
 (-> source-text--major-header-p (string) boolean)
 (defun source-text--major-header-p (text)
@@ -532,8 +479,9 @@ clause that begins its own line starts, or its first clause when none does."
                                when (and (source-node-list-p clause)
                                          (null (source-node-prefixes clause))
                                          (= (source-node-end-line previous) (source-node-line clause))
-                                         (source-text--blank-between-p
-                                          file (source-node-end previous) (source-node-prefix-start clause)))
+                                         (source-text-blank-between-p (source-file--snapshot file)
+                                                                      (source-node-end previous)
+                                                                      (source-node-prefix-start clause)))
                                  collect (cons previous clause))))
            (when pairs
              (push (cons (source-node-column
@@ -567,9 +515,9 @@ clause that begins its own line starts, or its first clause when none does."
                           (rest (source-node-children clause))
                           (= (source-node-end-line (first (source-node-children clause)))
                              (source-node-prefix-line (second (source-node-children clause))))
-                          (source-text--blank-between-p
-                           file (source-node-end (first (source-node-children clause)))
-                           (source-node-prefix-start (second (source-node-children clause)))))
+                          (source-text-blank-between-p (source-file--snapshot file)
+                                                       (source-node-end (first (source-node-children clause)))
+                                                       (source-node-prefix-start (second (source-node-children clause)))))
                  (push clause clauses))))))))
     (nreverse clauses)))
 
@@ -590,104 +538,12 @@ clause that begins its own line starts, or its first clause when none does."
                                         (source-node-end-line previous) 1)))
                           (when (and (>= blank 0)
                                      (/= blank 1)
-                                     (source-text--blank-between-p
-                                      file (source-node-end previous)
-                                      (source-node-prefix-start definition)))
+                                     (source-text-blank-between-p (source-file--snapshot file)
+                                                                  (source-node-end previous)
+                                                                  (source-node-prefix-start definition)))
                             (push (list :line   (source-node-prefix-line definition)
                                         :start  (source-node-end previous)
                                         :end    (source-node-prefix-start definition)
                                         :column (source-node-prefix-column definition))
                                   gaps))))))))))
     (nreverse gaps)))
-
-(-> source-text--blank-between-p (source-file (integer 0) (integer 0)) boolean)
-(defun source-text--blank-between-p (file start end)
-  "Return true when only whitespace lies between offsets START and END of FILE."
-  (and (every #'source-text--blank-character-p
-              (subseq (source-file-text file) start end))
-       t))
-
-(-> source-alignment--groups (source-file) list)
-(defun source-alignment--groups (file)
-  "Return FILE's alignment groups, each a plist of :PAIRS, (NAME VALUE) nodes, and :COLUMN."
-  (let ((groups nil))
-    (dolist (top (source-file-nodes file))
-      (source-node-walk
-       top
-       (lambda (node)
-         (when (and (source-node-list-p node) (null (source-node-prefixes node)))
-           (let ((operator (source-node-operator node)))
-             (if (member operator *source-binding-operators* :test #'equal)
-                 (let ((bindings (second (source-node-children node))))
-                   (when (and (source-node-list-p bindings) (null (source-node-prefixes bindings)))
-                     (let ((group (source-alignment--group
-                                   file
-                                   (loop for binding in (source-node-children bindings)
-                                         when (and (source-node-list-p binding)
-                                                   (null (source-node-prefixes binding))
-                                                   (= 2 (length (source-node-children binding)))
-                                                   (source-node-atom-p
-                                                    (first (source-node-children binding))))
-                                           collect (source-node-children binding))
-                                   (source-node-children bindings))))
-                       (when group
-                         (push group groups)))))
-                 (let ((group (source-alignment--group
-                               file
-                               (source-alignment--keyword-pairs
-                                (source-node-children node))
-                               (source-node-children node))))
-                   (when group
-                     (push group groups)))))))))
-    (nreverse groups)))
-
-(-> source-alignment--keyword-pairs (list) list)
-(defun source-alignment--keyword-pairs (children)
-  "Return the (KEYWORD VALUE) pairs among CHILDREN, each keyword taking the element after it."
-  (let ((pairs nil))
-    (loop while children
-          do (let ((name  (first children))
-                   (value (second children)))
-               (if (and (source-node-keyword-p name) value)
-                   (progn
-                     (push (list name value) pairs)
-                     (setf children (nthcdr 2 children)))
-                   (setf children (rest children)))))
-    (nreverse pairs)))
-
-(-> source-alignment--group (source-file list list) (option list))
-(defun source-alignment--group (file pairs siblings)
-  "Return the alignment group of PAIRS among SIBLINGS, or NIL when fewer than two pairs align.
-
-A pair takes part when its value starts on its name's line, it is the only
-pair on that line, and no sibling before it on the line is a keyword or a
-binding. Its value then belongs in the column after the longest name."
-  (declare (ignore file))
-  (let ((eligible
-          (remove-if-not
-           (lambda (pair)
-             (destructuring-bind (name value) pair
-               (and (= (source-node-line name) (source-node-prefix-line value))
-                    (= (source-node-end-line name) (source-node-line name))
-                    (let ((before (loop for sibling in siblings
-                                        until (or (eq sibling name)
-                                                  (and (source-node-list-p sibling)
-                                                       (member name (source-node-children sibling))))
-                                        when (= (source-node-end-line sibling) (source-node-line name))
-                                          collect sibling)))
-                      (notany (lambda (sibling)
-                                (or (source-node-keyword-p sibling)
-                                    (some (lambda (other) (eq sibling (second other))) pairs)))
-                              before))
-                    (= 1 (count (source-node-line name) pairs
-                                :key (lambda (pair) (source-node-line (first pair))))))))
-           pairs)))
-    (when (and (rest eligible)
-               (= (length (remove-duplicates (mapcar (lambda (pair) (source-node-line (first pair)))
-                                                     eligible)))
-                  (length eligible)))
-      (list :pairs  eligible
-            :column (1+ (reduce #'max eligible
-                                :key (lambda (pair)
-                                       (+ (source-node-column (first pair))
-                                          (length (source-node-text (first pair)))))))))))

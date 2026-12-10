@@ -13,7 +13,7 @@
 (require :asdf)
 (require :sb-md5)
 
-(defparameter *check-tool-files* '("qlfile" "qlfile.lock" "cheque.asd")
+(defparameter *check-tool-files* '("qlfile" "qlfile.lock" "cheque.asd" "VERSION")
   "The files that define cheque's development qlot project.")
 
 (defun check--tool-root (root)

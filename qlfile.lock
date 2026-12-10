@@ -10,3 +10,7 @@
  (:class qlot/source/git:source-git
   :initargs (:remote-url "https://github.com/fukamachi/mallet.git" :ref "553c9092239e8a215dfb88650cc8facd2569be2b")
   :version "git-553c9092239e8a215dfb88650cc8facd2569be2b"))
+("lisp-layout" .
+ (:class qlot/source/git:source-git
+  :initargs (:remote-url "https://github.com/lambda-symbolics/lisp-layout.git" :ref "364870f7f59af0ca5f9958e6c586757e4d23cbfb")
+  :version "git-364870f7f59af0ca5f9958e6c586757e4d23cbfb"))

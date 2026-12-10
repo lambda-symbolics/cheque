@@ -5,13 +5,12 @@
   :author      "Lambda Symbolics OÜ"
   :license     "COLL-Attribution"
   :version     (:read-file-line "VERSION")
-  :depends-on  (#:serapeum #:mallet #:cffi #:yason)
+  :depends-on  (#:serapeum #:lisp-layout #:mallet #:cffi #:yason)
   :serial      t
   :components  ((:module     "src"
                  :serial     t
                  :components ((:file "package")
                               (:file "project")
-                              (:file "syntax")
                               (:file "rules")
                               (:file "formatting")
                               (:file "definitions")

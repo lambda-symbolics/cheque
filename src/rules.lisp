@@ -12,25 +12,12 @@
     :initarg       :path
     :reader        source-file-path
     :type          string
-    :documentation "The file's path relative to the repository root.")
-   (text
-    :initarg       :text
-    :reader        source-file-text
-    :type          string
-    :documentation "The file's complete text.")
-   (lines
-    :reader        source-file--lines
-    :documentation "The file's lines as a vector, computed when first needed.")
-   (offsets
-    :reader        source-file--offsets
-    :documentation "Each line's starting character offset, computed when first needed.")
-   (nodes
-    :reader        source-file--nodes
-    :documentation "The file's top-level source nodes, computed when first needed.")
-   (comments
-    :reader        source-file--comments
-    :documentation "The file's comments, computed when first needed."))
-  (:documentation "One repository file's text and its parsed layout."))
+    :documentation "The path relative to the repository root.")
+   (snapshot
+    :reader        source-file--snapshot
+    :type          source-snapshot
+    :documentation "The source text and its cached layout."))
+  (:documentation "A source snapshot and its repository-relative path."))
 
 (defclass source-finding ()
   ((rule
@@ -115,9 +102,22 @@
 
 ;;;; -- Source Files --
 
+(defmethod initialize-instance :after ((file source-file) &key (text nil text-p))
+  "Record a snapshot of TEXT if it is supplied."
+  (when text-p
+    (setf (slot-value file 'snapshot) (source-snapshot-create text))))
+
+(defgeneric source-file-text (file)
+  (:documentation "Return the complete text of FILE."))
+
+(defmethod source-file-text ((file source-file))
+  "Return the text from FILE's source snapshot."
+  (source-snapshot-text (source-file--snapshot file)))
+
 (-> source-file-create (string string) source-file)
 (defun source-file-create (path text)
-  "Return a source file at repository-relative PATH holding TEXT."
+  "Return a source file containing TEXT at the repository-relative PATH."
+  (check-type path string)
   (make-instance 'source-file :path path :text text))
 
 (-> source-file-lisp-p (source-file) boolean)
@@ -128,68 +128,40 @@
 
 (-> source-file-lines (source-file) simple-vector)
 (defun source-file-lines (file)
-  "Return FILE's lines; the text after the last newline is the last line."
-  (unless (slot-boundp file 'lines)
-    (setf (slot-value file 'lines)
-          (coerce (uiop:split-string (source-file-text file) :separator '(#\Newline))
-                  'simple-vector)))
-  (source-file--lines file))
+  "Return the vector of lines in FILE."
+  (source-snapshot-lines (source-file--snapshot file)))
 
 (-> source-file-release (source-file) null)
 (defun source-file-release (file)
-  "Forget FILE's lines and parsed layout, keeping its text, so a run over many files stays small."
-  (dolist (slot '(lines offsets nodes comments))
-    (slot-makunbound file slot))
-  nil)
+  "Drop the cached layout of FILE and keep the text."
+  (source-snapshot-release (source-file--snapshot file)))
 
 (-> source-file-line (source-file (integer 1)) string)
 (defun source-file-line (file line)
   "Return line number LINE of FILE, counting from one."
-  (aref (source-file-lines file) (1- line)))
+  (source-snapshot-line (source-file--snapshot file) line))
 
 (-> source-file-nodes (source-file) list)
 (defun source-file-nodes (file)
-  "Return FILE's top-level source nodes."
-  (source-file--parse file)
-  (source-file--nodes file))
+  "Return the top-level source nodes of FILE."
+  (source-snapshot-nodes (source-file--snapshot file)))
 
 (-> source-file-comments (source-file) list)
 (defun source-file-comments (file)
-  "Return FILE's comments in order."
-  (source-file--parse file)
-  (source-file--comments file))
-
-(-> source-file-string-lines (source-file) hash-table)
-(defun source-file-string-lines (file)
-  "Return the set of lines that start inside a string literal or block comment.
-
-Their leading whitespace is content, so layout repairs never change it."
-  (let ((lines (make-hash-table)))
-    (dolist (node (source-file-nodes file))
-      (source-node-walk node
-                        (lambda (node)
-                          (when (source-node-string-p node)
-                            (loop for line from (1+ (source-node-line node))
-                                    to (source-node-end-line node)
-                                  do (setf (gethash line lines) t))))))
-    (dolist (comment (source-file-comments file))
-      (loop for line from (1+ (source-comment-line comment))
-              to (source-comment-end-line comment)
-            do (setf (gethash line lines) t)))
-    lines))
+  "Return the comments of FILE in source order."
+  (source-snapshot-comments (source-file--snapshot file)))
 
 (-> source-file-line-offset (source-file (integer 1)) (integer 0))
 (defun source-file-line-offset (file line)
   "Return the character offset where LINE of FILE starts."
-  (unless (slot-boundp file 'offsets)
-    (let ((offset 0))
-      (setf (slot-value file 'offsets)
-            (map 'simple-vector
-                 (lambda (text)
-                   (prog1 offset
-                     (incf offset (1+ (length text)))))
-                 (source-file-lines file)))))
-  (aref (source-file--offsets file) (1- line)))
+  (source-snapshot-line-offset (source-file--snapshot file) line))
+
+(-> source-file-protected-lines (source-file) hash-table)
+(defun source-file-protected-lines (file)
+  "Return the lines of FILE that start inside a Lisp token or block comment."
+  (if (source-file-lisp-p file)
+      (source-snapshot-protected-lines (source-file--snapshot file))
+      (make-hash-table)))
 
 (-> source-finding-create
     (source-rule source-file &key (:line (integer 1)) (:message string) (:column (integer 0)))
@@ -201,75 +173,3 @@ Their leading whitespace is content, so layout repairs never change it."
                                  :line    line
                                  :column  column
                                  :message message))
-
-
-;;;; -- Edits --
-
-;;; An edit is (START END REPLACEMENT): the text between offsets START and END
-;;; becomes REPLACEMENT. A repair collects edits against one text and applies
-;;; them together, keeping only edits whose lines do not overlap an earlier
-;;; one; the runner applies the rule again for what remains.
-
-(-> source-edits-apply (string list) string)
-(defun source-edits-apply (text edits)
-  "Return TEXT with non-overlapping EDITS applied."
-  (let ((result text))
-    (dolist (edit (sort (copy-list edits) #'> :key #'first) result)
-      (destructuring-bind (start end replacement) edit
-        (setf result (concatenate 'string
-                                  (subseq result 0 start)
-                                  replacement
-                                  (subseq result end)))))))
-
-(-> source-shift-edits
-    (source-file &key (:first-line (integer 1)) (:last-line (integer 1)) (:delta integer)
-                      (:protected hash-table))
-    list)
-(defun source-shift-edits (file &key first-line last-line delta protected)
-  "Return edits moving the lines FIRST-LINE to LAST-LINE of FILE right by DELTA columns.
-
-Blank lines and lines in PROTECTED, those starting inside strings, are left
-alone, and no line moves left of its first column."
-  (loop for line from first-line to last-line
-        for text = (source-file-line file line)
-        for indentation = (or (position #\Space text :test-not #'char=) (length text))
-        for offset = (source-file-line-offset file line)
-        unless (or (zerop delta)
-                   (= indentation (length text))
-                   (and protected (gethash line protected)))
-          collect (list offset (+ offset indentation)
-                        (make-string (max 0 (+ indentation delta))
-                                     :initial-element #\Space))))
-
-(-> source-edit-group-lines (list) list)
-(defun source-edit-group-lines (group)
-  "Return the (FIRST LAST) lines touched by edit GROUP, a plist with :FIRST-LINE and :LAST-LINE."
-  (list (getf group :first-line) (getf group :last-line)))
-
-(-> source-edit-groups-apply (string list) string)
-(defun source-edit-groups-apply (text groups)
-  "Apply the edit GROUPS to TEXT, skipping a group whose lines overlap one already taken.
-
-Each group is a plist of :FIRST-LINE, :LAST-LINE, and :EDITS."
-  (let ((taken nil)
-        (edits nil))
-    (dolist (group groups)
-      (destructuring-bind (first last) (source-edit-group-lines group)
-        (unless (some (lambda (range)
-                        (and (<= first (second range)) (<= (first range) last)))
-                      taken)
-          (push (list first last) taken)
-          (setf edits (append (getf group :edits) edits)))))
-    (source-edits-apply text edits)))
-
-
-;;;; -- Private Functions --
-
-(-> source-file--parse (source-file) null)
-(defun source-file--parse (file)
-  "Parse FILE's text once, recording its nodes and comments."
-  (unless (slot-boundp file 'nodes)
-    (multiple-value-bind (nodes comments) (source-parse (source-file-text file))
-      (setf (slot-value file 'nodes) nodes
-            (slot-value file 'comments) comments)))
-  nil)

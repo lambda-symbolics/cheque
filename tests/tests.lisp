@@ -87,18 +87,19 @@ ROOT is a variable name; BODY's values are returned."
 ;;;; -- Syntax --
 
 (fiveam:test test-source-syntax-positions
-  "Read nodes and comments with their kinds and positions, through reader syntax."
-  (multiple-value-bind (nodes comments)
-      (source-parse (source-check-tests--text
-                     '("(alpha #\\( \"say \\\"hi\\\"\" |odd name| #+sbcl beta) ; trailing"
-                       "#| block"
-                       "   comment |#"
-                       "  #'gamma")))
+  "Test that a Cheque source file exposes the reader prefixes and source positions."
+  (let* ((file     (source-check-tests--file
+                    "a.lisp" '("(alpha #\\( \"say \\\"hi\\\"\" |odd name| #+sbcl beta) ; trailing"
+                               "#| block"
+                               "   comment |#"
+                               "  #'gamma")))
+         (nodes    (source-file-nodes file))
+         (comments (source-file-comments file)))
     (test-assert (= (length nodes) 2) "two top-level forms are read")
     (test-assert (= (length comments) 2) "the line comment and the block comment are read")
     (let* ((form     (first nodes))
            (children (source-node-children form)))
-      (test-assert (eq (source-node-kind form) ':list) "the first form is a list")
+      (test-assert (source-node-list-p form) "the first form is a list")
       (test-assert (equal (source-node-operator form) "alpha") "its operator is its first symbol")
       (test-assert (= (length children) 5) "a character, string, and escaped symbol are one node each")
       (test-assert (source-node-string-p (third children)) "escaped quotes stay inside the string")
@@ -269,6 +270,41 @@ ROOT is a variable name; BODY's values are returned."
 
 
 ;;;; -- Runner --
+
+(fiveam:test test-source-check-alignment
+  "Test that Cheque reports source columns and applies nested alignment in separate rounds."
+  (let* ((path  "src/example.lisp")
+         (file  (source-check-tests--file path '("(let ((x (build :a \"first"
+                                                 "  second\""
+                                                 "                :longer #'identity))"
+                                                 "      (outer-name nil))"
+                                                 "  x)")))
+         (rule  (make-instance 'source-alignment-rule))
+         (rules (list rule)))
+    (test-assert (equal (mapcar (lambda (finding)
+                                 (list (source-finding-path finding)
+                                       (source-finding-line finding)
+                                       (source-finding-column finding)))
+                               (source-rule-findings rule file))
+                        (list (list path 1 9) (list path 1 19)))
+                 "alignment findings give the path and the original value columns")
+    (let ((*source-check-repair-rounds* 1))
+      (let* ((outer-aligned (source-check-repair file rules))
+             (nested        (source-file-create path outer-aligned)))
+        (test-assert (equal outer-aligned
+                            (source-check-tests--text '("(let ((x          (build :a \"first"
+                                                        "  second\""
+                                                        "                         :longer #'identity))"
+                                                        "      (outer-name nil))"
+                                                        "  x)")))
+                     "one round aligns the binding and shifts the keyword line")
+        (test-assert (equal (source-check-repair nested rules)
+                            (source-check-tests--text '("(let ((x          (build :a      \"first"
+                                                        "  second\""
+                                                        "                         :longer #'identity))"
+                                                        "      (outer-name nil))"
+                                                        "  x)")))
+                     "the next round aligns the keywords without changing the string or reader prefix")))))
 
 (fiveam:test test-source-check-repair-guard
   "Refuse a layout repair that changes content, but accept the same change from a rewriting rule."

@@ -121,7 +121,7 @@ same line each time; it is one finding."
   (with-output-to-string (stream)
     (let ((blank-p nil))
       (loop for character across (string-trim '(#\Space #\Tab #\Newline) text)
-            do (if (source-text--blank-character-p character)
+            do (if (source-text-blank-character-p character)
                    (unless blank-p
                      (write-char #\Space stream)
                      (setf blank-p t))
