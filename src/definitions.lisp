@@ -178,25 +178,23 @@ guards the for clause's step, and SBCL runs the clauses in the order written."))
 
 (defmethod source-rule-findings ((rule source-generic-declaration-rule) (file source-file))
   "Report -> declarations naming a generic function defined in the same file."
-  (mapcar (lambda (node)
-            (source-finding-create rule file
-                                   :line    (source-node-line node)
-                                   :message (format nil "Generic function ~A takes no -> declaration."
-                                             (source-definition-name node))))
-          (source-declaration--generic file)))
+  (loop for (node removed) in (source-declaration--generic file)
+        append (loop for name in removed
+                     collect (source-finding-create
+                              rule file
+                              :line    (source-node-line node)
+                              :message (format nil "Generic function ~A takes no -> declaration."
+                                               (source-definition-name-of name))))))
 
 (defmethod source-rule-fix ((rule source-generic-declaration-rule) (file source-file))
-  "Delete -> declarations of generic functions with the lines they occupy."
+  "Remove only generic targets, deleting a standalone declaration if none survive."
   (declare (ignore rule))
   (source-edits-apply
    (source-file-text file)
-   (loop for node in (source-declaration--generic file)
-         for start = (source-file-line-offset file (source-node-prefix-line node))
-         for end = (+ (source-file-line-offset file (source-node-end-line node))
-                      (length (source-file-line file (source-node-end-line node))))
-         when (and (source-text-blank-between-p (source-file--snapshot file) start (source-node-prefix-start node))
-                   (source-text-blank-between-p (source-file--snapshot file) (source-node-end node) end))
-           collect (list start (min (length (source-file-text file)) (1+ end)) ""))))
+   (loop for (node removed kept) in (source-declaration--generic file)
+         for edit = (source-declaration--generic-edit file node :removed removed :kept kept)
+         when edit
+           collect edit)))
 
 (defmethod source-rule-layout-only-p ((rule source-generic-declaration-rule))
   "Removing a declaration changes the forms."
@@ -596,30 +594,66 @@ guards the for clause's step, and SBCL runs the clauses in the order written."))
           do (setf (gethash name names) t))
     names))
 
+(-> source-declaration--targets (source-node) list)
+(defun source-declaration--targets (node)
+  "Return the function names in a -> declaration, treating (setf name) as one name."
+  (let ((target (second (source-node-children node))))
+    (cond
+      ((null target)
+       nil)
+      ((and (source-node-list-p target) (not (equal (source-node-operator target) "setf")))
+       (source-node-children target))
+      (t
+       (list target)))))
+
 (-> source-declaration--named (source-file) list)
 (defun source-declaration--named (file)
   "Return (NAME NODE) for each function each of FILE's -> declarations names."
   (loop for node in (source-definition-forms file)
         when (equal (source-node-operator node) "->")
-          append (let ((target (second (source-node-children node))))
-                   (if (and (source-node-list-p target)
-                            (not (equal (source-node-name (first (source-node-children target)))
-                                        "setf")))
-                       (mapcar (lambda (name) (list (string-downcase (source-node-text name)) node))
-                               (source-node-children target))
-                       (list (list (source-definition-name-of target) node))))))
+          append (loop for target in (source-declaration--targets node)
+                       collect (list (source-definition-name-of target) node))))
 
 (-> source-declaration--generic (source-file) list)
 (defun source-declaration--generic (file)
-  "Return FILE's top-level -> declarations naming one generic function defined in FILE."
+  "Return (DECLARATION GENERIC-TARGETS OTHER-TARGETS) for each offending top-level declaration."
   (let ((generics (make-hash-table :test #'equal)))
     (dolist (node (source-definition-forms file))
       (when (equal (source-node-operator node) "defgeneric")
         (setf (gethash (source-definition-name node) generics) t)))
-    (remove-if-not (lambda (node)
-                     (and (equal (source-node-operator node) "->")
-                          (gethash (source-definition-name node) generics)))
-                   (source-file-nodes file))))
+    (flet ((generic-p (target)
+             (gethash (source-definition-name-of target) generics)))
+      (loop for node in (source-file-nodes file)
+            when (equal (source-node-operator node) "->")
+              append (let* ((targets (source-declaration--targets node))
+                            (removed (remove-if-not #'generic-p targets)))
+                       (when removed
+                         (list (list node removed (remove-if #'generic-p targets)))))))))
+
+(-> source-declaration--generic-edit (source-file source-node &key (:removed list) (:kept list)) list)
+(defun source-declaration--generic-edit (file node &key removed kept)
+  "Return the safe target or line edit for NODE, declining ambiguous syntax and comments."
+  (let* ((target   (second (source-node-children node)))
+         (region   (if kept target node))
+         (snapshot (source-file--snapshot file))
+         (start    (source-file-line-offset file (source-node-prefix-line node)))
+         (end      (+ (source-file-line-offset file (source-node-end-line node))
+                      (length (source-file-line file (source-node-end-line node))))))
+    (unless (or (source-node-prefixes target)
+                (some #'source-node-prefixes removed)
+                (some #'source-node-prefixes kept)
+                (some (lambda (comment)
+                        (<= (source-node-line region) (source-comment-line comment) (source-node-end-line region)))
+                      (source-file-comments file)))
+      (cond
+        (kept
+         (list (source-node-start target) (source-node-end target)
+               (if (rest kept)
+                   (format nil "(~{~A~^ ~})" (mapcar #'source-node-text kept))
+                   (source-node-text (first kept)))))
+        ((and (source-text-blank-between-p snapshot start (source-node-prefix-start node))
+              (source-text-blank-between-p snapshot (source-node-end node) end))
+         (list start (min (length (source-file-text file)) (1+ end)) ""))))))
 
 (-> source-expression--accessors (source-file) list)
 (defun source-expression--accessors (file)

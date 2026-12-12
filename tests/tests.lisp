@@ -232,6 +232,22 @@ ROOT is a variable name; BODY's values are returned."
                         (mapcar #'source-finding-line (source-rule-findings rule a))))
       (fiveam:is (null (source-rule-findings rule other))))))
 
+(fiveam:test test-grouped-declarations
+  "Retain ordinary function declarations when deleting generic targets in either position."
+  (let ((rule (make-instance 'source-generic-declaration-rule))
+        (body '("(defgeneric g (x))" "(defgeneric (setf h) (x))" "(defun f (x) x)")))
+    (dolist (names '("(g f)" "(f g)" "((setf h) f g)"))
+      (let* ((lines (cons (format nil "(-> ~A (t) t)" names) body))
+             (file  (source-check-tests--file "src/a.lisp" lines))
+             (fixed (source-check-repair file (list rule))))
+        (fiveam:is (source-rule-findings rule file))
+        (fiveam:is (equal fixed (source-check-tests--text (cons "(-> f (t) t)" body))))
+        (fiveam:is (null (source-rule-findings (make-instance 'source-function-declaration-rule)
+                                               (source-file-create "src/a.lisp" fixed))))))
+    (let ((file (source-check-tests--file "src/a.lisp" (cons "(-> (g #|note|# f) (t) t)" body))))
+      (fiveam:is (source-rule-findings rule file))
+      (fiveam:is (equal (source-file-text file) (source-rule-fix rule file))))))
+
 (fiveam:test test-source-rule-repairs
   "Repair each repairable finding, leaving text the rule then accepts."
   (dolist (case `((source-trailing-whitespace-rule ("(a) " "(b)") ("(a)" "(b)"))
