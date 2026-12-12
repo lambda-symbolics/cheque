@@ -655,25 +655,70 @@ guards the for clause's step, and SBCL runs the clauses in the order written."))
               (source-text-blank-between-p snapshot (source-node-end node) end))
          (list start (min (length (source-file-text file)) (1+ end)) ""))))))
 
+(-> source-expression--function-p (string) boolean)
+(defun source-expression--function-p (name)
+  "Recognize standard functions whose arguments are evaluated, without interning source names."
+  (let ((symbol (find-symbol (string-upcase name) :cl)))
+    (and symbol (fboundp symbol) (not (macro-function symbol)) (not (special-operator-p symbol)))))
+
 (-> source-expression--accessors (source-file) list)
 (defun source-expression--accessors (file)
-  "Return FILE's atoms calling or naming a cons accessor as a function."
+  "Find calls and function references only in known expression positions."
   (let ((found nil))
-    (dolist (top (source-file-nodes file))
-      (source-node-walk
-       top
-       (lambda (node)
-         (cond
-           ((and (source-node-list-p node)
-                 (null (source-node-prefixes node))
-                 (member (source-node-operator node) *source-list-accessors* :test #'equal))
-            (push (first (source-node-children node)) found))
-           ((and (source-node-atom-p node)
-                 (equal (source-node-prefixes node) '("#'"))
-                 (member (string-downcase (source-node-text node)) *source-list-accessors*
-                         :test #'equal))
-            (push node found))))))
-    (remove-duplicates (nreverse found))))
+    (labels ((record-reference (node)
+               (when (and (source-node-atom-p node)
+                          (member (string-downcase (source-node-text node)) *source-list-accessors* :test #'equal))
+                 (push node found)))
+
+             (visit (node)
+               (when node
+                 (let ((prefixes (source-node-prefixes node)))
+                   (cond
+                     ((equal prefixes '("#'"))
+                      (record-reference node))
+                     ((and (null prefixes) (source-node-list-p node)
+                           (char= (char (source-node-text node) 0) #\())
+                      (visit-list node))))))
+
+             (visit-list (node)
+               (let* ((children (source-node-children node))
+                      (head     (first children))
+                      (args     (rest children))
+                      (name     (and (source-node-name head) (string-downcase (source-node-text head)))))
+                 ;; Unknown macros may take arbitrary data rather than forms.
+                 (cond
+                   ((null name)
+                    nil)
+                   ((equal name "function")
+                    (record-reference (first args)))
+                   ((member name '("let" "let*") :test #'equal)
+                    (when (source-node-list-p (first args))
+                      (dolist (binding (source-node-children (first args)))
+                        (when (source-node-list-p binding)
+                          (visit (second (source-node-children binding)))))
+                      (mapc #'visit (rest args))))
+                   ((member name '("case" "ecase" "ccase" "typecase" "etypecase" "ctypecase") :test #'equal)
+                    (visit (first args))
+                    (dolist (clause (rest args))
+                      (when (source-node-list-p clause)
+                        (mapc #'visit (rest (source-node-children clause))))))
+                   ((equal name "cond")
+                    (dolist (clause args)
+                      (when (source-node-list-p clause)
+                        (mapc #'visit (source-node-children clause)))))
+                   ((member name '("defun" "defmacro" "defmethod") :test #'equal)
+                    (mapc #'visit (source-definition--body node)))
+                   ((member name '("lambda" "block" "eval-when" "multiple-value-bind") :test #'equal)
+                    (mapc #'visit (rest args)))
+                   ((member name '("defvar" "defparameter" "the") :test #'equal)
+                    (visit (second args)))
+                   ((or (member name '("if" "progn" "prog1" "when" "unless" "and" "or" "setq" "setf"
+                                       "unwind-protect" "multiple-value-prog1") :test #'equal)
+                        (source-expression--function-p name))
+                    (record-reference head)
+                    (mapc #'visit args))))))
+      (mapc #'visit (source-file-nodes file)))
+    (nreverse found)))
 
 (-> source-expression--accessor-replacement (source-node) (option string))
 (defun source-expression--accessor-replacement (node)

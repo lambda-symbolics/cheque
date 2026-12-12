@@ -248,6 +248,18 @@ ROOT is a variable name; BODY's values are returned."
       (fiveam:is (source-rule-findings rule file))
       (fiveam:is (equal (source-file-text file) (source-rule-fix rule file))))))
 
+(fiveam:test test-accessor-positions
+  "Repair calls and function references without rewriting data, bindings or clause keys."
+  (let ((rule (make-instance 'source-list-accessor-rule)))
+    (dolist (text '("(let ((car 1)) car)" "'((car red) (cdr blue))" "(case tag (car 1) (cdr 2))"
+                    "(quote ((car a)))" "(unknown-macro (car x))" "#((cdr x))" "`((car ,x))"))
+      (let ((file (source-file-create "a.lisp" text)))
+        (fiveam:is (null (source-rule-findings rule file)))
+        (fiveam:is (equal text (source-check-repair file (list rule))))))
+    (let ((file (source-file-create "a.lisp" "(let ((car (cdr x))) (case car (cdr (mapcar #'car (cadr y)))))")))
+      (fiveam:is (equal "(let ((car (rest x))) (case car (cdr (mapcar #'first (second y)))))"
+                        (source-check-repair file (list rule)))))))
+
 (fiveam:test test-source-rule-repairs
   "Repair each repairable finding, leaving text the rule then accepts."
   (dolist (case `((source-trailing-whitespace-rule ("(a) " "(b)") ("(a)" "(b)"))
