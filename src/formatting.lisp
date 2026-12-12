@@ -96,14 +96,19 @@
                                                                              text)))))
 
 (defmethod source-rule-fix ((rule source-trailing-whitespace-rule) (file source-file))
-  "Remove whitespace at the ends of lines outside multiline tokens and block comments."
-  (let ((protected (source-file-protected-lines file)))
+  "Trim each line up to the last token or nonblank character."
+  (let ((protected (source-file-protected-lines file))
+        (tokens    (source-text--token-mask file)))
     (format nil "~{~A~^~%~}"
             (loop for text across (source-file-lines file)
                   for line from 1
+                  for offset = (source-file-line-offset file line)
                   collect (if (gethash (1+ line) protected)
                               text
-                              (string-right-trim '(#\Space #\Tab #\Return) text))))))
+                              (loop for end downfrom (length text) above 0
+                                    while (and (find (char text (1- end)) '(#\Space #\Tab #\Return))
+                                               (zerop (sbit tokens (+ offset (1- end)))))
+                                    finally (return (subseq text 0 end))))))))
 
 (defmethod source-rule-applies-p ((rule source-final-newline-rule) (file source-file))
   "Inspect Lisp source and documentation."
@@ -132,11 +137,19 @@
 (defmethod source-rule-fix ((rule source-final-newline-rule) (file source-file))
   "End the text with exactly one newline."
   (declare (ignore rule))
-  (let* ((text        (source-file-text file))
-         (content-end (position-if-not #'source-text-blank-character-p text :from-end t)))
-    (if content-end
-        (concatenate 'string (subseq text 0 (1+ content-end)) (string #\Newline))
-        text)))
+  (let* ((text   (source-file-text file))
+         (tokens (source-text--token-mask file))
+         (end    (loop for index downfrom (1- (length text)) to 0
+                       when (or (plusp (sbit tokens index))
+                                (not (source-text-blank-character-p (char text index))))
+                         return (1+ index))))
+    (cond
+      ((null end)
+       text)
+      ((char= (char text (1- end)) #\Newline)
+       (subseq text 0 end))
+      (t
+       (concatenate 'string (subseq text 0 end) (string #\Newline))))))
 
 (defmethod source-rule-findings ((rule source-tab-rule) (file source-file))
   "Report each line holding a tab character."
@@ -150,17 +163,17 @@
                                          :column  column)))
 
 (defmethod source-rule-fix ((rule source-tab-rule) (file source-file))
-  "Expand tabs outside string literals to spaces at eight-column stops."
+  "Expand tabs outside Lisp tokens to spaces at eight-column stops."
   (declare (ignore rule))
   (let ((protected (source-file-protected-lines file))
-        (strings   (source-snapshot-string-ranges (source-file--snapshot file)))
+        (tokens    (source-text--token-mask file))
         (offset    0))
     (format nil "~{~A~^~%~}"
             (loop for text across (source-file-lines file)
                   for line from 1
                   collect (prog1 (if (gethash line protected)
                                      text
-                                     (source-text--expand-tabs text offset strings))
+                                     (source-text--expand-tabs text offset tokens))
                             (incf offset (1+ (length text))))))))
 
 (defmethod source-rule-applies-p ((rule source-em-dash-rule) (file source-file))
@@ -349,17 +362,38 @@ the same line never drifts right with the body before it."
        (> (length text) (length ";;;; --  --"))
        t))
 
-(-> source-text--expand-tabs (string (integer 0) list) string)
-(defun source-text--expand-tabs (text offset strings)
-  "Return line TEXT, starting at OFFSET, with tabs outside STRINGS expanded to eight-column stops."
+(-> source-text--map-tokens (function source-file) null)
+(defun source-text--map-tokens (function file)
+  "Visit every atom and string in source order, including feature expressions."
+  (when (source-file-lisp-p file)
+    (labels ((visit (node)
+               (dolist (prefix (source-node-prefixes node))
+                 (when (and (consp prefix) (second prefix))
+                   (visit (second prefix))))
+               (if (source-node-list-p node)
+                   (mapc #'visit (source-node-children node))
+                   (funcall function node))))
+      (mapc #'visit (source-file-nodes file))))
+  nil)
+
+(-> source-text--token-mask (source-file) simple-bit-vector)
+(defun source-text--token-mask (file)
+  "Mark the characters belonging to atoms and strings, including escaped whitespace."
+  (let ((mask (make-array (length (source-file-text file)) :element-type 'bit :initial-element 0)))
+    (source-text--map-tokens (lambda (node)
+                               (fill mask 1 :start (source-node-start node) :end (source-node-end node)))
+                             file)
+    mask))
+
+(-> source-text--expand-tabs (string (integer 0) simple-bit-vector) string)
+(defun source-text--expand-tabs (text offset tokens)
+  "Expand indentation tabs in TEXT, skipping characters marked in TOKENS."
   (with-output-to-string (stream)
     (let ((column 0))
       (loop for character across text
             for position from offset
             do (if (and (char= character #\Tab)
-                        (notany (lambda (range)
-                                  (< (first range) position (second range)))
-                                strings))
+                        (zerop (sbit tokens position)))
                    (let ((width (- 8 (mod column 8))))
                      (write-string (make-string width :initial-element #\Space) stream)
                      (incf column width))

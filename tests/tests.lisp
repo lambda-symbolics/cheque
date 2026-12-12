@@ -347,6 +347,21 @@ ROOT is a variable name; BODY's values are returned."
                                                         "  x)")))
                      "the next round aligns the keywords without changing the string or reader prefix")))))
 
+(fiveam:test test-token-whitespace
+  "Repair indentation and line ends without changing whitespace inside Lisp tokens."
+  (let ((rules (mapcar #'make-instance '(source-final-newline-rule source-trailing-whitespace-rule
+                                         source-tab-rule))))
+    (dolist (literal (list "#\\ " (format nil "#\\~C" #\Tab) (format nil "'|x~Cy|" #\Tab)
+                           (format nil "'a\\~Cz" #\Tab) (format nil "\"x~Cy\"" #\Tab)))
+      (let* ((input    (format nil "~C(list ~A   ~%)~%~%" #\Tab literal))
+             (expected (format nil "        (list ~A~%)~%" literal))
+             (fixed    (source-check-repair (source-file-create "a.lisp" input) rules)))
+        (fiveam:is (equal expected fixed))
+        (fiveam:is (equal (read-from-string input) (read-from-string fixed)))))
+    (fiveam:is (equal (format nil "#\\ ~%") (source-check-repair (source-file-create "a.lisp" "#\\ ") rules)))
+    (fiveam:is (not (equal (source-check--signature (source-file-create "a.lisp" "(ab)"))
+                           (source-check--signature (source-file-create "a.lisp" "(a b)")))))))
+
 (fiveam:test test-source-check-repair-guard
   "Refuse a layout repair that changes content, but accept the same change from a rewriting rule."
   (let ((file (source-check-tests--file "a.lisp" '("(a)"))))

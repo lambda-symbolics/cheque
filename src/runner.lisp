@@ -5,8 +5,8 @@
 ;;; The runner applies every rule to every tracked file, and with repairs
 ;;; requested rewrites files until the repairable rules find nothing. Before
 ;;; writing, it verifies that layout repairs changed only whitespace outside
-;;; string literals, comparing the file's text with all whitespace removed and
-;;; its string literals; a repair failing that comparison is not written.
+;;; Lisp tokens, comparing the file's non-whitespace characters and each
+;;; atom and string literal. A failed comparison prevents the write.
 
 (defparameter *source-check-rule-classes*
   '(source-final-newline-rule
@@ -111,7 +111,7 @@ project names no system definitions or none of them exists."
 
 Rules that rename or remove forms run first, then layout rules until they find
 nothing or the round limit passes. Signal SOURCE-CHECK-UNSAFE-REPAIR when the
-layout repairs changed anything but whitespace outside string literals."
+layout repairs changed anything but whitespace outside Lisp tokens."
   (let* ((applicable (remove-if-not (lambda (rule) (source-rule-applies-p rule file)) rules))
          (changed    nil)
          (current    file))
@@ -211,12 +211,12 @@ file is reported to STREAM. SOURCE-CHECK-REPORT prints the findings."
 
 (-> source-check--signature (source-file) list)
 (defun source-check--signature (file)
-  "Return the non-whitespace text of FILE and the contents of its Lisp string literals."
-  (let ((text (source-file-text file)))
-    (list (remove-if #'source-text-blank-character-p text)
-          (when (source-file-lisp-p file)
-            (loop for (start end) in (source-snapshot-string-ranges (source-file--snapshot file))
-                  collect (subseq text start end))))))
+  "Compare non-whitespace text and the ordered, exact lexemes of atoms and strings."
+  (let ((tokens nil))
+    (source-text--map-tokens (lambda (node)
+                               (push (source-node-text node) tokens))
+                             file)
+    (list (remove-if #'source-text-blank-character-p (source-file-text file)) (nreverse tokens))))
 
 (-> source-check--write (pathname string) null)
 (defun source-check--write (pathname text)
