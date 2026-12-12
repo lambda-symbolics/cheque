@@ -228,16 +228,18 @@ guards the for clause's step, and SBCL runs the clauses in the order written."))
 
 (defmethod source-rule-prepare ((rule source-declaration-uniqueness-rule) (file source-file))
   "Record where each -> declaration of FILE names a function, keyed by FILE's package and the name."
-  (loop for (name node) in (source-declaration--named file)
+  (loop with package = (source-declaration--package file)
+        for (name node) in (source-declaration--named file)
         do (push (list (source-file-path file) (source-node-line node))
-                 (gethash (list (source-declaration--package file) name)
+                 (gethash (list package name)
                           (source-declaration-uniqueness-rule-declarations rule)))))
 
 (defmethod source-rule-findings ((rule source-declaration-uniqueness-rule) (file source-file))
   "Report this file's -> declarations of a function declared elsewhere in the same package too."
   (let ((declarations (source-declaration-uniqueness-rule-declarations rule)))
-    (loop for (name node) in (source-declaration--named file)
-          for places = (gethash (list (source-declaration--package file) name) declarations)
+    (loop with package = (source-declaration--package file)
+          for (name node) in (source-declaration--named file)
+          for places = (gethash (list package name) declarations)
           when (rest places)
             collect (source-finding-create
                      rule file

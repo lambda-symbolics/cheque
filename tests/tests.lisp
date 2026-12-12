@@ -219,6 +219,19 @@ ROOT is a variable name; BODY's values are returned."
     (test-assert (equal (mapcar #'source-finding-line (source-rule-findings rule file)) '(4))
                  "a generic function may keep every parameter its methods specialize positional")))
 
+(fiveam:test test-declaration-packages
+  "Group duplicate declarations by package, including files with no package form."
+  (dolist (header '(nil ("(in-package #:one)")))
+    (let* ((rule  (make-instance 'source-declaration-uniqueness-rule))
+           (a     (source-check-tests--file "src/a.lisp" (append header '("(-> a () t)" "(-> b () t)"))))
+           (b     (source-check-tests--file "src/b.lisp" (append header '("(-> b () t)"))))
+           (other (source-check-tests--file "src/c.lisp" '("(in-package #:two)" "(-> a () t)"))))
+      (dolist (file (list a b other))
+        (source-rule-prepare rule file))
+      (fiveam:is (equal (list (+ 2 (length header)))
+                        (mapcar #'source-finding-line (source-rule-findings rule a))))
+      (fiveam:is (null (source-rule-findings rule other))))))
+
 (fiveam:test test-source-rule-repairs
   "Repair each repairable finding, leaving text the rule then accepts."
   (dolist (case `((source-trailing-whitespace-rule ("(a) " "(b)") ("(a)" "(b)"))
