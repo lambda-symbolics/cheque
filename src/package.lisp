@@ -14,7 +14,6 @@
                 #:source-snapshot-comments
                 #:source-snapshot-release
                 #:source-snapshot-protected-lines
-                #:source-snapshot-string-ranges
                 #:source-node
                 #:source-node-text
                 #:source-node-start

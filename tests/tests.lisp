@@ -424,6 +424,28 @@ ROOT is a variable name; BODY's values are returned."
     (uiop:run-program (list "git" "-C" (uiop:native-namestring root) "add" "."))
     (test-assert (null (source-check-run (project-create :root root) :stream (make-broadcast-stream)))
                  "the same name declared in two packages is two functions")))
+
+(fiveam:test test-source-check-unused-imports
+  "Test that only imports that no checked file references outside comments and strings are reported."
+  (with-test-root (root)
+    (source-check-tests--write root "src/package.lisp"
+                               (source-check-tests--text
+                                '("(defpackage #:example" "  (:use #:cl)" "  (:import-from #:library"
+                                  "                #:used" "                #:unused))")))
+    (source-check-tests--write root "src/a.lisp"
+                               (source-check-tests--text
+                                '("(in-package #:example)" "" ";; Calls unused." "(defun run ()"
+                                  "  \"Return what unused returns.\"" "  #+win32 (used))")))
+    (uiop:run-program (list "git" "-C" (uiop:native-namestring root) "init" "--quiet"))
+    (uiop:run-program (list "git" "-C" (uiop:native-namestring root) "add" "."))
+    (test-assert (equal (loop for finding in (source-check-run (project-create :root root)
+                                                               :stream (make-broadcast-stream))
+                              when (equal (source-finding-rule finding) "unused-import")
+                                collect (list (source-finding-path finding) (source-finding-line finding)
+                                              (source-finding-column finding)))
+                        '(("src/package.lisp" 5 16)))
+                 "only the import that a comment and a docstring mention is reported")))
+
 (fiveam:test test-source-check-clause-repair
   "Repair clauses that share one line into one clause per line, each body below its test."
   (with-test-root (root)

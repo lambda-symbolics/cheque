@@ -15,6 +15,7 @@
     source-em-dash-rule
     source-section-header-rule
     source-package-rule
+    source-unused-import-rule
     source-constant-rule
     source-todo-rule
     source-documentation-rule

@@ -26,7 +26,6 @@
                                   :asdf-reader-conditional
                                   :no-package-use
                                   :defpackage-interned-symbol
-                                  :unused-imported-symbols
                                   :unused-local-nicknames
                                   :unused-loop-variables
                                   :redundant-progn
@@ -59,9 +58,10 @@ missing-else, missing-otherwise, progn-in-conditional, bare-float-literal, and
 constant-naming (taste, or constants, which are banned outright); and
 line-length, function-length, cyclomatic-complexity, and comment-ratio (limits
 the rules do not set). Rules another check owns are left out as well:
-trailing-whitespace, no-tabs, missing-final-newline, and missing-docstring
-belong to cheque's own rules, and unused-variables and unused-local-functions
-to the compiler warnings, which read conditionalized code correctly.
+trailing-whitespace, no-tabs, missing-final-newline, missing-docstring, and
+unused-imported-symbols belong to cheque's own rules, and unused-variables and
+unused-local-functions to the compiler warnings, which read conditionalized
+code correctly.
 special-variable-naming misreads macro lambda lists, and the Coalton rules have
 nothing to inspect.")
 

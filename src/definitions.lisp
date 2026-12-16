@@ -6,7 +6,7 @@
 ;;; documentation, -> declarations for functions and none for generic
 ;;; functions, keyword arguments past the positional limit, first and rest instead of car
 ;;; and cdr, % in format controls, variable clauses before repeat in LOOP, no constants,
-;;; no TODOs, and one package.
+;;; no TODOs, one package, and no unused imports.
 
 (defparameter *source-list-accessor-replacements*
   '(("car" . "first") ("cdr" . "rest") ("cadr" . "second") ("caddr" . "third")
@@ -133,6 +133,19 @@ guards the for clause's step, and SBCL runs the clauses in the order written."))
    :name "package"
    :description "One project package, defined once, and every project file starts in it.")
   (:documentation "The single-package policy."))
+
+(defclass source-unused-import-rule (source-rule)
+  ((references
+    :initform      (make-hash-table :test #'equal)
+    :reader        source-unused-import-rule-references
+    :type          hash-table
+    :documentation "The set of symbol references in the checked files, each a list of a package name or NIL and a symbol name."))
+  (:default-initargs
+   :name "unused-import"
+   :description "Remove imported symbols that are not used in any checked file.")
+  (:documentation "Every symbol in an :import-from clause occurs in a checked file outside the clause.
+
+A symbol that the same package definition exports counts as used."))
 
 
 ;;;; -- Documentation --
@@ -421,6 +434,29 @@ guards the for clause's step, and SBCL runs the clauses in the order written."))
                                    :message (format nil "Start the file with (in-package #:~A)." name))
             findings))
     (nreverse findings)))
+
+
+;;;; -- Imports --
+
+(defmethod source-rule-prepare ((rule source-unused-import-rule) (file source-file))
+  "Add the symbol references in FILE to the references of RULE."
+  (let ((references (source-unused-import-rule-references rule)))
+    (source-import--map-references (lambda (package name)
+                                     (setf (gethash (list package name) references) t))
+                                   file)))
+
+(defmethod source-rule-findings ((rule source-unused-import-rule) (file source-file))
+  "Report the symbols that package definitions in FILE import and that the references of RULE do not contain."
+  (let ((references (source-unused-import-rule-references rule)))
+    (loop for (package source designator) in (source-import--imports file)
+          for name = (source-import--designator-name designator)
+          unless (or (gethash (list nil name) references)
+                     (gethash (list package name) references))
+            collect (source-finding-create
+                     rule file
+                     :line    (source-node-line designator)
+                     :message (format nil "Remove the unused import of ~A from ~A." name source)
+                     :column  (source-node-column designator)))))
 
 
 ;;;; -- Public Functions --
@@ -844,3 +880,95 @@ followed by one percent sign."
                             (not (alphanumericp (char text end))))))))
              '("TODO" "FIXME"))
        t))
+
+(-> source-import--definitions (source-file) list)
+(defun source-import--definitions (file)
+  "Return the defpackage and define-package forms among the top-level definitions of FILE."
+  (remove-if-not (lambda (node)
+                   (member (source-node-operator node) '("defpackage" "define-package") :test #'equal))
+                 (source-definition-forms file)))
+
+(-> source-import--clause-keyword (t) (option string))
+(defun source-import--clause-keyword (node)
+  "Return the lowercase keyword that starts list NODE, or NIL if NODE does not start with a keyword."
+  (let ((head (and (source-node-list-p node) (first (source-node-children node)))))
+    (and (source-node-keyword-p head)
+         (string-downcase (source-node-text head)))))
+
+(-> source-import--clauses (source-node string) list)
+(defun source-import--clauses (definition keyword)
+  "Return the clauses of the package DEFINITION that start with KEYWORD, such as \":export\"."
+  (remove-if-not (lambda (clause)
+                   (equal (source-import--clause-keyword clause) keyword))
+                 (nthcdr 2 (source-node-children definition))))
+
+(-> source-import--designator-name (t) (option string))
+(defun source-import--designator-name (node)
+  "Return the lowercase name that the string or symbol NODE designates, or NIL for other nodes.
+
+The name of a keyword or an uninterned symbol does not contain the colon or the
+#: of its spelling."
+  (cond
+    ((source-node-string-p node)
+     (string-downcase (string-trim "\"" (source-node-text node))))
+    ((source-node-atom-p node)
+     (string-left-trim "#:" (string-downcase (source-node-text node))))
+    (t
+     nil)))
+
+(-> source-import--imports (source-file) list)
+(defun source-import--imports (file)
+  "Return (PACKAGE SOURCE DESIGNATOR) for each symbol that a package definition in FILE imports.
+
+PACKAGE is the name of the defined package. SOURCE is the name of the package
+in the :import-from clause. DESIGNATOR is the node of the imported symbol."
+  (loop for definition in (source-import--definitions file)
+        for package = (source-import--designator-name (second (source-node-children definition)))
+        append (loop for clause in (source-import--clauses definition ":import-from")
+                     for source = (source-import--designator-name (second (source-node-children clause)))
+                     append (loop for designator in (nthcdr 2 (source-node-children clause))
+                                  when (source-import--designator-name designator)
+                                    collect (list package source designator)))))
+
+(-> source-import--reference (source-node) list)
+(defun source-import--reference (node)
+  "Return a list of the package name or NIL and the symbol name that the atom NODE spells.
+
+Return NIL for keywords, uninterned symbols, characters and other atoms that
+start with # or a colon."
+  (let* ((text  (string-downcase (source-node-text node)))
+         (colon (position #\: text)))
+    (cond
+      ((find (char text 0) "#:")
+       nil)
+      (colon
+       (list (subseq text 0 colon) (subseq text (1+ (position #\: text :from-end t)))))
+      (t
+       (list nil text)))))
+
+(-> source-import--map-references (function source-file) null)
+(defun source-import--map-references (function file)
+  "Call FUNCTION with the package name or NIL and the symbol name of each symbol reference in FILE.
+
+Strings, comments and :import-from clauses contain no references. A symbol in
+an :export clause of a package definition is a reference qualified by the
+name of the defined package."
+  (labels ((visit (node)
+             (cond
+               ((equal (source-import--clause-keyword node) ":import-from")
+                nil)
+               ((source-node-list-p node)
+                (mapc #'visit (source-node-children node)))
+               ((source-node-atom-p node)
+                (let ((reference (source-import--reference node)))
+                  (when reference
+                    (apply function reference)))))))
+    (mapc #'visit (source-file-nodes file)))
+  (dolist (definition (source-import--definitions file))
+    (let ((package (source-import--designator-name (second (source-node-children definition)))))
+      (dolist (clause (source-import--clauses definition ":export"))
+        (dolist (designator (rest (source-node-children clause)))
+          (let ((name (source-import--designator-name designator)))
+            (when name
+              (funcall function package name)))))))
+  nil)

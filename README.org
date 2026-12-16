@@ -23,6 +23,9 @@ are compiled from scratch in a separate process.
   positional limit, =first= and =rest= instead of =car= and =cdr=, =%= rather
   than =%%= in =format= controls, =for=, =as=, and =with= clauses before a
   =loop='s =repeat= clause, no constants, and optionally one project package.
+  Every symbol in an =:import-from= clause must occur outside that clause in a
+  checked Lisp file. An export from the same package definition also counts as
+  a use.
 - Mallet :: the selection of [[https://github.com/fukamachi/mallet][Mallet]]'s
   rules the preset names. Code that breaks one on purpose says why in place:
   =; mallet:suppress no-ignore-errors -- best-effort cleanup=.
